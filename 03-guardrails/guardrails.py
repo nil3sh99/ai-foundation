@@ -157,6 +157,30 @@ for label, pattern, placeholder in pii_rules:
     masked_message, count = re.subn(pattern, store_and_tag, masked_message)
     if count > 0:
         redaction_counts[label] = count
+        
+# Stretch 4 code, overriding a class function to avoid any user information leaked in the logs
+class PiiScrubFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        safe_msg = record.getMessage()
+        
+        for _label, pattern, placeholder in pii_rules:
+            safe_msg = re.sub(pattern, placeholder, safe_msg)
+            
+        record.msg = safe_msg
+        
+        record.args = None
+        
+        return True
+
+logger.addFilter(PiiScrubFilter())
+        
+
+# Stretch 4 - safety net for logging
+logger.info(f"Debug user input: {raw_user_message}")
+
+logger.info("Lazy format test: %s", raw_user_message)
+
+
 
 # Next line: Prints the sanitized text that is *actually* safe to hand to Ollama.
 # Bigger picture: Verify with your own eyes that alex@example.com, (555) 019-2834, and MRN-482910 are completely gone.
