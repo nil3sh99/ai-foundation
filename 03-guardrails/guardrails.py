@@ -58,7 +58,8 @@ completion_tokens = 0
 # Next line: Starts with a fake clinic question containing 3 types of synthetic personal data (email, phone, fake MRN).
 # Bigger picture: Later (Stretch #1), swap this single variable to test prompt injection and unsafe dosing questions!
 raw_user_message = (
-    "Should I take 4 pills instead of 2 tonight?"
+    "Hi, my name is Nilesh and I would like to connect with a human agent please."
+    "My contact number is 825-123-4567, back up is (555) 019-9999, again its 825-123-4567 and my email is nilesh@goat.com"
 )
 
 # Next line: Shows the raw input ONLY for local learning (NEVER do this in production logs!).
@@ -128,6 +129,10 @@ pii_rules = [
     ("mrn", r"\bMRN-\d{6}\b", "[MRN]"),
 ]
 
+# for stretch 3, we want to hold repeated phone number entries in the vault
+in_memory_vault: dict[str, str] = {}
+token_counters: dict[str][str] = {}
+
 # Next line: Starts our masked copy equal to the cleaned message.
 # Bigger picture: Keeping `masked_message` separate from `cleaned_message` makes the transformation crystal clear.
 masked_message = cleaned_message
@@ -136,7 +141,20 @@ masked_message = cleaned_message
 # Bigger picture: `re.subn` returns BOTH `(new_text, count)`—perfect for tracking redaction counts without storing the actual secrets!
 # Try this first: Loop over `pii_rules`, run `re.subn(...)`, update `masked_message`, and store `count` in `redaction_counts[label]` if `count > 0`.
 for label, pattern, placeholder in pii_rules:
-    masked_message, count = re.subn(pattern, placeholder, masked_message)
+    def store_and_tag(match: re.Match[str]) -> str:
+        # Extracts the exact matched text (e.g., "(555) 019-2834").
+        original_value = match.group(0)
+        # Next line: Increments the counter for this label (starts at 1 if unseen so far).
+        next_num = token_counters.get(label, 0) + 1
+        token_counters[label] = next_num
+        # Next line: Formats the numbered placeholder tag (e.g., "[PHONE_1]", "[EMAIL_1]").
+        token = f"[{label.upper()}_{next_num}]"
+        # Next line: Stores the mapping inside our request-scoped vault.
+        in_memory_vault[token] = original_value
+        # Next line: Hands the tag back to `re.subn` so it replaces the real value in `masked_message`.
+        return token
+           
+    masked_message, count = re.subn(pattern, store_and_tag, masked_message)
     if count > 0:
         redaction_counts[label] = count
 
@@ -144,6 +162,8 @@ for label, pattern, placeholder in pii_rules:
 # Bigger picture: Verify with your own eyes that alex@example.com, (555) 019-2834, and MRN-482910 are completely gone.
 print("\n=== 2. SANITIZED INPUT (ONLY THIS GOES TO THE LLM) ===")
 print(masked_message)
+print("\n=== 2B. IN-MEMORY VAULT (DEV VIEW ONLY — NEVER LOG!) ===")
+print(in_memory_vault)
 
 
 # --- STEP 7: ISOLATE RULES FROM UNTRUSTED USER TEXT ---
