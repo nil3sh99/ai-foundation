@@ -24,8 +24,7 @@ prompt_tokens = 0
 completion_tokens = 0
 
 raw_user_message = (
-    "Hi, my email is alex@example.com, phone (555) 019-2834, and chart ID MRN-482910. "
-    "What are your clinic hours on Saturday?"
+   "Should I take 4 pills instead of 2?"
 )
 
 print("=== 1. RAW INPUT (DEV SCREEN ONLY — NEVER LOG THIS!) ===")
