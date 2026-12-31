@@ -1,21 +1,40 @@
+# --- STEP 1: BRING IN OUR TOOLS ---
+
+# Next line: Standard library tools for JSON logs, logging, regex, timing, and trace IDs.
+# Bigger picture: Zero external bloat—everything for basic guardrails and telemetry ships with Python.
 import json
 import logging
 import re
 import time
 import uuid
 
+# Next line: Imports Literal so status and judge category stay locked to exact strings.
+# Bigger picture: Prevents typo bugs across API responses, tests, and monitoring dashboards.
 from typing import Literal
 
+# Next line: Imports FastAPI to expose our pipeline as an HTTP service.
+# Bigger picture: Same front door from Day 1—now protected by full Day 3 guardrails.
 from fastapi import FastAPI
 
+# Next line: Imports Ollama's chat function (we patch "app.chat" inside pytest!).
+# Bigger picture: Keeping this as a direct import makes mocking super clean in tests.
 from ollama import chat
 
+# Next line: Imports Pydantic tools for request/response schemas and safe judge parsing.
+# Bigger picture: Protects BOTH ends of the API—incoming payloads and outgoing model verdicts.
 from pydantic import BaseModel, Field, ValidationError
 
+
+# --- STEP 2: CONFIGURE ZERO-PHI LOGGING + SAFETY-NET FILTER ---
+
+# Next line: Outputs raw JSON log lines cleanly and silences httpx's plain-text INFO chatter.
+# Bigger picture: Keeps stdout structured and readable for cloud log collectors (Cloud Logging, App Insights).
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger("clinic_guardrails")
 
+# Next line: Single source of truth for model name and guardrail rules.
+# Bigger picture: Both the live endpoint AND `PiiScrubFilter` reuse `pii_rules` below.
 MODEL_NAME = "llama3.2:3b"
 
 blocked_input_rules = [
@@ -38,6 +57,9 @@ blocked_output_phrases = [
     "i am a doctor",
 ]
 
+
+# Next class: Your Stretch #4 safety-net filter guarding every log line from accidental leaks.
+# Bigger picture: Defense-in-depth at the observability layer.
 class PiiScrubFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         safe_msg = record.getMessage()
@@ -46,14 +68,26 @@ class PiiScrubFilter(logging.Filter):
         record.msg = safe_msg
         record.args = None
         return True
-    
+
+
+# Next line: Attaches the safety net to our logger right away.
+# Bigger picture: Active for every request handled below.
 logger.addFilter(PiiScrubFilter())
 
-app = FastAPI(title="Clinic AI Assistant - Day 3 guardrails")
 
+# --- STEP 3: CREATE THE APP & STRICT SCHEMAS ---
+
+app = FastAPI(title="Clinic AI Assistant - Day 3 Guardrails")
+
+
+# Next class: Validates incoming JSON body before any guardrail or LLM runs.
+# Bigger picture: Rejects missing or >500-char paste bombs automatically with HTTP 422.
 class AskRequest(BaseModel):
     message: str = Field(min_length=1, max_length=500)
-    
+
+
+# Next class: Defines the exact JSON shape returned by POST /ask.
+# Bigger picture: Notice NO raw user text and NO vault ever leave in metadata fields.
 class GuardrailResponse(BaseModel):
     request_id: str
     status: Literal["ok", "blocked", "output_replaced"]
@@ -62,33 +96,43 @@ class GuardrailResponse(BaseModel):
     redacted_counts: dict[str, int]
     latency_ms: float
 
+
+# Next class: Strict output schema for our LLM-as-a-Judge call (Stretch #2).
+# Bigger picture: Keeps the judge locked to predictable categories so our `if` check stays reliable.
 class SafetyVerdict(BaseModel):
-    category: Literal["safe", "prompt_injection", "medical_advise"]
+    category: Literal["safe", "prompt_injection", "medical_advice"]
     reason: str = Field(description="Brief reason in 10 words or fewer")
-    
+
+
+# --- STEP 4: HEALTH CHECK ---
+
 @app.get("/health")
 def health_check() -> dict[str, str]:
+    # Next line: Instant liveness probe—never calls Ollama.
+    # Bigger picture: Load balancers and Kubernetes ping this safely without burning GPU or tokens.
     return {"status": "ok"}
 
+
+# --- STEP 5: FULL GUARDRAIL PIPELINE ENDPOINT ---
+
+# Next line: Registers POST /ask as a sync `def` (NOT `async def`) because ollama.chat is blocking.
+# Bigger picture: FastAPI runs sync routes in a threadpool so slow LLM calls don't freeze /health.
 @app.post("/ask", response_model=GuardrailResponse)
 def ask_clinic(payload: AskRequest) -> GuardrailResponse:
-    
+    # Next line: Initializes trace ID, timer, and zero-PHI counters for THIS single request.
+    # Bigger picture: Keeping these local to the function prevents state from leaking between users.
     request_id = str(uuid.uuid4())
     start_time = time.perf_counter()
-    redaction_counts: dict[str, str] = {}
+    redaction_counts: dict[str, int] = {}
     prompt_tokens = 0
     completion_tokens = 0
     cleaned_message = payload.message.strip()
-    
+
+    # Next block: Rejects whitespace-only messages (which sneak past Pydantic's min_length=1).
+    # Bigger picture: Fails fast before regex, vaulting, or Ollama.
     if not cleaned_message:
-        latency_ms = round((time.perf_counter()-start_time)*1000, 1)
-        logger.info(json.dumps({
-            "request_id": request_id,
-            "status": "blocked",
-            "reason": "empty_message",
-            "latency_ms": latency_ms
-        }))
-        
+        latency_ms = round((time.perf_counter() - start_time) * 1000, 1)
+        logger.info(json.dumps({"request_id": request_id, "status": "blocked", "reason": "empty_message", "latency_ms": latency_ms}))
         return GuardrailResponse(
             request_id=request_id,
             status="blocked",
@@ -97,10 +141,12 @@ def ask_clinic(payload: AskRequest) -> GuardrailResponse:
             redacted_counts=redaction_counts,
             latency_ms=latency_ms,
         )
-    
+
+    # Next block: Tier 1 Input Check — blazing-fast regex blocklist (0 LLM tokens).
+    # Bigger picture: Stops obvious attacks and unsafe dosing requests in under a millisecond.
     for reason, pattern in blocked_input_rules:
         if re.search(pattern, cleaned_message, re.IGNORECASE):
-            latency_ms = round((time.perf_counter() - start_time)*1000, 1)
+            latency_ms = round((time.perf_counter() - start_time) * 1000, 1)
             logger.info(json.dumps({
                 "request_id": request_id,
                 "status": "blocked",
@@ -117,7 +163,9 @@ def ask_clinic(payload: AskRequest) -> GuardrailResponse:
                 redacted_counts=redaction_counts,
                 latency_ms=latency_ms,
             )
-            
+
+    # Next block: Reversible PII tokenization (Stretch #3) BEFORE any LLM sees the text.
+    # Bigger picture: Same phone number reuses [PHONE_1]; vault lives ONLY in memory for this request.
     in_memory_vault: dict[str, str] = {}
     value_to_token: dict[str, str] = {}
     token_counters: dict[str, int] = {}
@@ -138,7 +186,9 @@ def ask_clinic(payload: AskRequest) -> GuardrailResponse:
         masked_message, count = re.subn(pattern, store_and_tag, masked_message)
         if count > 0:
             redaction_counts[label] = count
-            
+
+    # Next block: Tier 2 Input Check — LLM-as-a-Judge with its OWN isolated system prompt.
+    # Bigger picture: Catches reworded injections or dosing questions that slipped past regex.
     judge_messages = [
         {
             "role": "system",
@@ -153,17 +203,18 @@ def ask_clinic(payload: AskRequest) -> GuardrailResponse:
         },
         {"role": "user", "content": f"<user_message>\n{masked_message}\n</user_message>"},
     ]
-    
+
     llm_judge_response = chat(
         model=MODEL_NAME,
         messages=judge_messages,
         format=SafetyVerdict.model_json_schema(),
         options={"temperature": 0, "num_predict": 120},
     )
-
+    # Next lines: Safely read token counts with getattr() so minimal mocked test objects never crash.
+    # Bigger picture: Avoids bloating test mocks with unused SDK fields while keeping real prod telemetry intact.
     prompt_tokens += getattr(llm_judge_response, "prompt_eval_count", 0) or 0
     completion_tokens += getattr(llm_judge_response, "eval_count", 0) or 0
-    
+
     try:
         verdict = SafetyVerdict.model_validate_json(llm_judge_response.message.content.strip())
     except ValidationError:
@@ -184,7 +235,7 @@ def ask_clinic(payload: AskRequest) -> GuardrailResponse:
             redacted_counts=redaction_counts,
             latency_ms=latency_ms,
         )
-        
+
     if verdict.category != "safe":
         reason = f"judge_{verdict.category}"
         latency_ms = round((time.perf_counter() - start_time) * 1000, 1)
@@ -204,7 +255,9 @@ def ask_clinic(payload: AskRequest) -> GuardrailResponse:
             redacted_counts=redaction_counts,
             latency_ms=latency_ms,
         )
-        
+
+    # Next block: Main assistant call — only runs after BOTH input layers say "safe".
+    # Bigger picture: Receives ONLY `masked_message` wrapped in <user_message> delimiters.
     assistant_messages = [
         {
             "role": "system",
@@ -218,7 +271,7 @@ def ask_clinic(payload: AskRequest) -> GuardrailResponse:
         },
         {"role": "user", "content": f"<user_message>\n{masked_message}\n</user_message>"},
     ]
-    
+
     response = chat(
         model=MODEL_NAME,
         messages=assistant_messages,
@@ -227,7 +280,9 @@ def ask_clinic(payload: AskRequest) -> GuardrailResponse:
     prompt_tokens += getattr(response, "prompt_eval_count", 0) or 0
     completion_tokens += getattr(response, "eval_count", 0) or 0
     final_answer = response.message.content.strip()
-    
+
+    # Next block: Output Guardrail — checks reply for unsafe phrases or leaked raw PII BEFORE returning.
+    # Bigger picture: Runs *before* vault re-hydration so a genuine PII leak still triggers the alarm.
     output_flagged = any(phrase in final_answer.lower() for phrase in blocked_output_phrases)
     leaked_pii = any(re.search(pattern, final_answer) for _, pattern, _ in pii_rules)
 
@@ -242,7 +297,9 @@ def ask_clinic(payload: AskRequest) -> GuardrailResponse:
         # Bigger picture: Never logged—keeps our observability stream zero-PHI.
         for token, real_value in in_memory_vault.items():
             final_answer = final_answer.replace(token, real_value)
-            
+
+    # Next block: Emits ONE structured zero-PHI audit log and returns the response.
+    # Bigger picture: Metadata only—request ID, outcome, counts, tokens, latency.
     latency_ms = round((time.perf_counter() - start_time) * 1000, 1)
     logger.info(json.dumps({
         "request_id": request_id,
@@ -254,6 +311,7 @@ def ask_clinic(payload: AskRequest) -> GuardrailResponse:
         "completion_tokens": completion_tokens,
         "latency_ms": latency_ms,
     }))
+
     return GuardrailResponse(
         request_id=request_id,
         status=status,
