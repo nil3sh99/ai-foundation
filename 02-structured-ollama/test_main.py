@@ -30,7 +30,8 @@ def test_extract_text():
     
     
     # ------------------------------------------------------------------------
-    # This block of code below is when you are calling an actual ollama agent, which in production for unit test you should not be doing
+    # This block of code below is when you are calling an actual ollama agent, 
+    # which in production for unit test you should not be doing
     # ------------------------------------------------------------------------
     # response = client.post("/extract", json={"note": " Take one aspirin after breakfast "})
     
@@ -44,9 +45,10 @@ def test_extract_text():
     # End of the above block -- try running with and without above code to see the pytest speed difference
     # ------------------------------------------------------------------------
     
-    # In a real-world scenario where this test will be running on a CI/CD pipeline, you can't have linux runner
-    # calling ollama agent, and one bad loop can cause your runner to be stuck indefinitely
-    # So you use mock testing in python
+    # In a real-world scenario where this test will be running on a CI/CD pipeline, 
+    # you can't have linux runner calling an ollama agent, and one bad loop can cause
+    # your runner to be stuck indefinitely. So you use mock testing in python
+    
     fake_json = (
         '{"medication": "aspirin", "dosage": "1", '
         '"timing": "after breakfast", "duration_days": null, "confidence": "high"}'
@@ -86,7 +88,6 @@ def test_extract_invalid_model_output():
     # Next line: Temporarily swaps out Ollama inside app.py with our fake stand-in.
     # Bigger picture: Adjust "app.chat" to "app.ollama.chat" if your app.py uses `import ollama` instead.
     with patch("app.ollama.chat", return_value=fake_response) as mock_chat:
-        
         response = client.post("/extract", json={"note": " Take one aspirin after breakfast "})
 
     assert response.status_code == 502
@@ -94,8 +95,6 @@ def test_extract_invalid_model_output():
     mock_chat.assert_called_once()
     
 def test_extract_bad_user_input():
-
-    
     # Next line: Temporarily swaps out Ollama inside app.py with our fake stand-in.
     # Bigger picture: Adjust "app.chat" to "app.ollama.chat" if your app.py uses `import ollama` instead.
     with patch("app.ollama.chat") as mock_chat:
