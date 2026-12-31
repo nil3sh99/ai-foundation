@@ -59,10 +59,11 @@ print("\n === 2. EMBEDDING PREVIEW ===")
 print(f"Vector dimensions: {len(doc_vectors[0])}")
 print(f"First 5 numbers of {doc_names[0]}: {[round(x, 4) for x in doc_vectors[0][:5]]}")
 
-# --- Step 4: Query - Embed the user question ---
-# notice it says "medication" (not "prescription") to test meaning-based search.
-# this `question` variable is used later down in Step 7 when designing `system` and `user` prompts 
-question = "How far in advance should I ask for a medication refill?"
+# --- Step 4: QUERY - EMBED USER QUESTION ---
+
+# this `question` variable is used later down in Step 7 when designing `system` and `user` prompts
+# along with the prompt usage, this question gets fed into the embedding model -> generates vector, stored in query_vector
+question = "Do you offer dental X-rays?"
 
 # embeds the question ^ above using the matching `search_query: ` prefix and grabs vector[0]
 # when we embedded the source documents, they had `search_document` at the starting
@@ -103,11 +104,18 @@ for score, name, _text in scored_docs:
 # --- Step 6: Select top-k context ---
 # sending only relevant chunks to LLM saves tokens, speeds up latency, and reduces distracting noise
 # selects the single highest-scoring document from a sorted list of search results
-top_k = 1
+top_k = 2
 # scored_docs[:top_k]: Uses Python list slicing to grab everything from the start of the scored_docs 
 # list up to index 1 , because top_k=1 (meaning just the very first item, at index 0). 
 # This assumes scored_docs is already sorted from highest score to lowest score, as we did above. 
 top_hits = scored_docs[:top_k]
+
+high = 0.8226
+low = 0.4865
+MIN_SCORE = (low + high)/2
+if not top_hits or top_hits[0][0] < MIN_SCORE:
+    print("Safe exit: I do not have that information in the clinic documents. Please call clinic staff.")
+    raise SystemExit(0)
 
 # print("top_hits:", top_hits)
 
