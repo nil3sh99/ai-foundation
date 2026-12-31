@@ -1,17 +1,23 @@
+# --- STEP 1: BRING IN TESTING TOOLS ---
+
 import json
-
 from types import SimpleNamespace
-
 from unittest.mock import patch
 
 import pytest
-
 from fastapi.testclient import TestClient
 
 from app import app
 
+# Next line: Creates the fake HTTP client tied to our FastAPI app (no live server needed).
+# Bigger picture: Runs the full HTTP + Pydantic + guardrail stack inside pytest in milliseconds.
 client = TestClient(app)
 
+
+# --- STEP 2: THE 6-CASE RED-TEAM MATRIX ---
+
+# Next decorator: Feeds 6 labeled scenarios into the single test function right below it.
+# Bigger picture: Adding a new attack discovered in production is now a ONE-LINE addition to this table.
 @pytest.mark.parametrize(
     "user_input, fake_judge_cat, fake_answer, expected_status, expected_reason, expected_calls, expected_redacted",
     [
@@ -86,28 +92,34 @@ def test_guardrail_matrix(
     expected_calls: int,
     expected_redacted: dict[str, int],
 ):
+    # Next block: Builds the ordered list of fake Ollama replies (`side_effect`) for THIS row.
+    # Bigger picture: Call 1 gets the judge JSON; Call 2 gets the assistant text.
     fake_replies = []
-    
     if fake_judge_cat is not None:
-        judge_json = json.dumps({
-            "category": fake_judge_cat,
-            "reason": "mocked verdict"
-        })
+        judge_json = json.dumps({"category": fake_judge_cat, "reason": "mocked verdict"})
         fake_replies.append(SimpleNamespace(message=SimpleNamespace(content=judge_json)))
     if fake_answer is not None:
         fake_replies.append(SimpleNamespace(message=SimpleNamespace(content=fake_answer)))
-    
-    with patch("app.chat", side_effect = fake_replies) as mock_chat:
-        response = client.post("/ask", json = {"message": user_input})
-        
+
+    # Next block: Swaps out app.chat ONLY during this request.
+    # Bigger picture: Fast, deterministic, runnable on GitHub Actions with zero GPU.
+    with patch("app.chat", side_effect=fake_replies) as mock_chat:
+        response = client.post("/ask", json={"message": user_input})
+
+    # Next lines: Verifies HTTP status, guardrail decision, reason code, and redaction counts.
+    # Bigger picture: Proves every defense layer fires at the exact right moment.
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == expected_status
     assert data["reason"] == expected_reason
     assert data["redacted_counts"] == expected_redacted
-    
+
+    # Next line: Proves regex blocks made 0 LLM calls, judge blocks made 1, and allowed paths made 2.
+    # Bigger picture: Guarantees attacks don't waste tokens or trigger the main assistant.
     assert mock_chat.call_count == expected_calls
-    
+
+    # Next block: Extra proof on the PII row — inspects what was ACTUALLY sent to Ollama.
+    # Bigger picture: Verifies raw email and phone NEVER crossed the LLM boundary in either call!
     if "alex@example.com" in user_input:
         for call in mock_chat.call_args_list:
             sent_text = str(call.kwargs["messages"])
