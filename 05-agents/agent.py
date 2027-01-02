@@ -5,6 +5,11 @@ from ollama import chat
 # importing time to measure the latency
 import time, os
 
+# importing BaseModel, Field, ValidationError classes for Stretch 4
+from pydantic import BaseModel, Field, ValidationError
+
+from typing import Literal
+
 import questionary
 
 # Bigger picture: Smaller models handle simple chat/extraction; larger models shine at picking the right tool + arguments.
@@ -145,8 +150,46 @@ print(f"=== USER QUESTION ===\n{question}\n")
 
 # --- STEP 5: Run the 5-step agent loop ---
 
-# start tracking the time of request when it gets into loop for tool calls
+# Stretch 3: Telemetry -> Start tracking the time of request when it gets into loop for tool calls
 loop_start = time.perf_counter()
+
+# --- Stretch 4: Multi-agent coordinator-dispatcher(Pure python) --- 
+# --- When you use ADK 2.0, then it's coordinator-dispatcher pattern works the same way ---
+
+class RouteDecision(BaseModel):
+    team: Literal["scheduling", "medications"]
+    
+route_resp = chat(
+    model="llama3.2:3b",
+    messages=[
+        {
+            "role": "system",
+            "content": "Route clinic requests to 'scheduling' (hours/appointments) or 'medications' (refills)."
+        },
+        {
+            "role": "user",
+            "content": question
+        }
+    ],
+    format=RouteDecision.model_json_schema(),
+    options={
+        "temperature": 0,
+        "num_predict": 40
+        }
+)
+
+# the following line checks if the message content coming out of above ^ LLM chat, follows the JSON format defined for 
+# RouteDecision class
+route = RouteDecision.model_validate_json(route_resp.message.content)
+
+selected_team = json.loads(route.model_dump_json())
+
+if selected_team["team"] == "scheduling":
+    tools_list = [get_clinic_hours, cancel_appointment]
+else:
+    tools_list = [check_refill_status]
+    
+print(f"Selected tools_list: {tools_list}")
 
 for step in range(1, max_steps + 1):
     print(f"--- Agent Loop Step {step} ---")
