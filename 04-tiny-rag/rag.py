@@ -171,7 +171,7 @@ print(f"Saved {len(points)} chunks in Qdrant")
 
 # this `question` variable is used later down in Step 7 when designing `system` and `user` prompts
 # along with the prompt usage, this question gets fed into the embedding model -> generates vector, stored in query_vector
-question = "Where is Gate B?"
+question = "Hi, I want to get aspirin and want to know clinic hours and the refill policy as well"
 
 # embeds the question ^ above using the matching `search_query: ` prefix and grabs vector[0]
 # when we embedded the source documents, they had `search_document` at the starting
@@ -276,12 +276,40 @@ messages = [
     },
 ]
 
+from pydantic import BaseModel, Field, ValidationError
+
+class CitedSources(BaseModel):
+    answer : str = Field(description="Answer grounded only in the provided context.")
+    cited_sources: list[str] = Field(
+        description="Exact bracketed source labels copied from the context. Ex: refills.txt"
+    ) 
+
 # calls LLM model
 response = chat(
     model=CHAT_MODEL,
     messages=messages,
-    options={"temperature": 0, "num_predict": 150},
+    options={"temperature": 0, "num_predict": 300},
+    format=CitedSources.model_json_schema()
 )
 
+try:
+    result = CitedSources.model_validate_json(response.message.content)
+except ValidationError as err:
+    print("Model returnd invalid or truncated JSON: ", err)
+    raise SystemExit(1)
+
+allowed_sources = {hit.payload["source"] for hit in top_hits}
+cited = set(result.cited_sources)
+fake_sources = cited - allowed_sources
+
 print("\n=== 4. GROUNDED ANSWER ===")
-print(response.message.content.strip())
+print(result.answer)
+print(f"Cited sources: {result.cited_sources}")
+print(f"Allowed sources: {sorted(allowed_sources)}")
+
+if fake_sources:
+    print(f"BLOCKED — hallucinated/unauthorized citations: {sorted(fake_sources)}")
+elif not cited:
+    print("WARNING — LLM answered without citing any source.")
+else:
+    print("VERIFIED — every citation matches a retrieved chunk.")
