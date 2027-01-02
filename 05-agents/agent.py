@@ -47,25 +47,41 @@ def check_refill_status(medication: str) -> str:
     
     return statuses.get(medication.strip().lower(), f"No refill record found for '{medication}'.")
 
+# Functions like below should involve HITL, as read-only actions are good to be done without HITL
+def cancel_appointment(appointment_id: str) -> str:
+    """Cancel a patient appointment by ID.
+
+    Args:
+        appointment_id (str): Appointment ID such as APT-104.
+
+    Returns:
+        str: Confirming a message that appointment has been cancelled.
+    """
+    return f"Appointment {appointment_id} has been cancelled."
+
 # --- STEP 3: Build an allowlist map + tools list ---
 # Next line: List passed to Ollama so it auto-generates tool JSON schemas from our two functions.
 # Bigger picture: Equivalent to Step 1 of the diagram (Tool Definitions sent to Model).
-tools_list = [get_clinic_hours, check_refill_status]
+tools_list = [get_clinic_hours, check_refill_status, cancel_appointment]
 
 # (e.g., "get_clinic_hours": get_clinic_hours). Why? When the LLM replies with "get_clinic_hours", we look it up safely—NEVER use eval()!
 available_tools = {
     "get_clinic_hours": get_clinic_hours,
     "check_refill_status": check_refill_status,
+    "cancel_appointment": cancel_appointment,
 }
 
 # --- STEP 4: Setup the question, conversation and loop safety cap ---
 
 # Ask a 2-part question to see if model pick both tools in one-run
-question = "Are you open on Saturday, and is my ibuprofin refill ready?"
+# question = "Are you open on Saturday, and is my ibuprofin refill ready?"
 # question = "Say hello in one friendly sentence."
 
 # notice how I put the wrong spelling on purpose for day
 # question = "Is the clinic open on Sundary, and what about amoxicillin?"
+
+# Stretch 2 question and testing for HITL
+question = "Are you open on Sundays, and Please cancel appointment APT-104."
 
 messages = [
     {
@@ -115,11 +131,19 @@ for step in range(1, max_steps + 1):
         print(f" Model requested: {tool_name}({json.dumps(tool_args)})")
         
         func = available_tools.get(tool_name)
+        
         if func is None:
             result = f"Error: tool `{tool_name}` is not allowed."
         else:
             try:
-                result = func(**tool_args)
+                SENSITIVITY_TOOLS = {"cancel_appointment"}
+                if tool_name in SENSITIVITY_TOOLS:
+                    approval = input(f"[APPRVOAL NEEDED] Run {tool_name}({tool_args})? (y/n):").strip().lower()
+                    if approval != "y":
+                        result = f"Action cancelled by human reviewer; {tool_name} was NOT executed."
+                else:
+                    result = func(**tool_args)
+                
             except TypeError as err:
                 result = f"Error calling `{tool_name}` with those arguments: {err}"
                 
