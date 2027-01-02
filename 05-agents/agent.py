@@ -62,6 +62,10 @@ available_tools = {
 
 # Ask a 2-part question to see if model pick both tools in one-run
 question = "Are you open on Saturday, and is my ibuprofin refill ready?"
+# question = "Say hello in one friendly sentence."
+
+# notice how I put the wrong spelling on purpose for day
+# question = "Is the clinic open on Sundary, and what about amoxicillin?"
 
 messages = [
     {
@@ -70,6 +74,7 @@ messages = [
             "You are a helpful clinic assistant."
             "Use the provided tools to look up clinic hours and refill statuses instead of guessing."
             "Once you have tool results, give a brief, clear answer."
+            # "If a question is outside of tools call, try to answer that as well."
         ),
     },
     {
@@ -117,6 +122,7 @@ for step in range(1, max_steps + 1):
                 result = func(**tool_args)
             except TypeError as err:
                 result = f"Error calling `{tool_name}` with those arguments: {err}"
+                
         print(f"Python ran tool -> {result}")
         
         messages.append({
