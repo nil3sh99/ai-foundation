@@ -138,9 +138,15 @@ for step in range(1, max_steps + 1):
             try:
                 SENSITIVITY_TOOLS = {"cancel_appointment"}
                 if tool_name in SENSITIVITY_TOOLS:
+                    
+                    # this is how you take HITL approval from human and execute the tool based on y/n
                     approval = input(f"[APPRVOAL NEEDED] Run {tool_name}({tool_args})? (y/n):").strip().lower()
+                    
+                    # if user replies "n", then cancel this sensitive tool call and proceed with the remaining calls
                     if approval != "y":
                         result = f"Action cancelled by human reviewer; {tool_name} was NOT executed."
+                        
+                # handles all the tool calls which are not sensitive
                 else:
                     result = func(**tool_args)
                 
