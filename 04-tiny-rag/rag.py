@@ -10,6 +10,59 @@ from ollama import chat, embed
 EMBED_MODEL = "nomic-embed-text:latest"
 CHAT_MODEL = "llama3.2:3b"
 
+def split_by_paragraph(text):
+    raw_parts = text.split("\n\n")
+    
+    chunks = []
+    
+    for part in raw_parts:
+        cleaned = part.strip()
+        
+        if cleaned:
+            chunks.append(cleaned)
+            
+    return chunks
+
+# Bigger picture: slide a 200-char window across text, repeating 40 chars each time
+def split_fixed_overlap(text, chunk_size=200, overlap=40):
+    # Safety check: if overlap >= chunk_size, the window gets stuck (infinite loop)
+    if overlap >= chunk_size:
+        raise ValueError("overlap must be smaller than chunk_size")
+
+    # Safety check: chunk size must be > 0 and overlap can't be negative
+    if chunk_size <= 0 or overlap < 0:
+        raise ValueError("chunk_size must be positive and overlap cannot be negative")
+
+    # How far forward to move the window each time (200 - 40 = 160)
+    step = chunk_size - overlap
+
+    # Empty list for our finished chunks, and put our starting finger at character 0
+    chunks = []
+    start = 0
+
+    # Keep repeating while our starting finger is still inside the text
+    while start < len(text):
+        # The right edge of the window is 200 characters past start
+        end = start + chunk_size
+
+        # Grab characters from start up to (not including) end, then trim outer spaces
+        chunk = text[start:end].strip()
+
+        # Keep the chunk only if it actually has text in it
+        if chunk:
+            chunks.append(chunk)
+
+        # If this window already hit the end of the file, stop now
+        # (prevents creating a tiny leftover stub of text you already grabbed)
+        if end >= len(text):
+            break
+
+        # Slide the left edge forward by 160 so 40 characters overlap with the previous chunk
+        start = start + step
+
+    # Send the finished list of chunks back to Step #1
+    return chunks
+
 # --- INGESTION -#1 Load Source Files ----
 
 # Points to the `docs/` folder right next to this script (works no matter which folder you run Python from).
@@ -24,16 +77,32 @@ if not doc_paths:
     raise FileNotFoundError(f"No .txt files found in {docs_folder}")
 
 # read doc names for `citations` for LLM so our answers can tell which file the model referenced
-doc_names = [path.name for path in doc_paths]
+doc_names = []
+doc_texts = []
 
-# read_text() Open the file in text mode, read it, and close the file.
-# used utf-8 encoding to avoid windows glitches
-doc_texts = [path.read_text(encoding="utf-8").strip() for path in doc_paths]
+for path in doc_paths:
+    text = path.read_text(encoding="utf-8").strip()
+    
+    if path.name == "clinic_faq.txt":
+        chunks = split_by_paragraph(text=text) # option A
+        # chunks = split_fixed_overlap(text=text) # option B
+        
+        for i, chunk in enumerate(chunks, start=1):
+            doc_names.append(f"{path.name}#chunk-{i}")
+            doc_texts.append(chunk)
+    else:
+        doc_names.append(path.name)
+        doc_texts.append(text)
 
-# print(doc_texts)
 
 print(f"=== 1. LOADED {len(doc_names)} DOCUMENTS ===")
 print(doc_names)
+
+print("\n=== CHUNK PREVIEW ===")
+for name, body in zip(doc_names, doc_texts):
+    if name.startswith("clinic_faq.txt"):
+        print(f"\n[{name}] ({len(body)} chars)")
+        print(body)
 
 # --- INGESTION - #2 EMBED DOCUMENTS (TEXT > VECTORS) ---
 
@@ -63,7 +132,7 @@ print(f"First 5 numbers of {doc_names[0]}: {[round(x, 4) for x in doc_vectors[0]
 
 # this `question` variable is used later down in Step 7 when designing `system` and `user` prompts
 # along with the prompt usage, this question gets fed into the embedding model -> generates vector, stored in query_vector
-question = "Do you offer dental X-rays?"
+question = "Where is Gate B?"
 
 # embeds the question ^ above using the matching `search_query: ` prefix and grabs vector[0]
 # when we embedded the source documents, they had `search_document` at the starting
