@@ -7,6 +7,14 @@ from pathlib import Path
 # `embed` (turns texts into vectors) and `chat` (generates the final answer)
 from ollama import chat, embed
 
+# required imports for qdrant
+import hashlib
+import uuid
+from datetime import date
+from qdrant_client import QdrantClient, models
+
+COLLECTION_NAME = "clinic_docs"
+
 EMBED_MODEL = "nomic-embed-text:latest"
 CHAT_MODEL = "llama3.2:3b"
 
@@ -128,6 +136,37 @@ print("\n === 2. EMBEDDING PREVIEW ===")
 print(f"Vector dimensions: {len(doc_vectors[0])}")
 print(f"First 5 numbers of {doc_names[0]}: {[round(x, 4) for x in doc_vectors[0][:5]]}")
 
+# --- Step 3: Connect to Qdrant and Ensure collection exists ---
+client = QdrantClient(url="http://localhost:6333")
+
+if not client.collection_exists(collection_name=COLLECTION_NAME):
+    client.create_collection(
+        collection_name=COLLECTION_NAME,
+        vectors_config=models.VectorParams(
+            size = len(doc_vectors[0]),
+            
+            distance = models.Distance.COSINE
+        ),
+    )
+    
+
+# --- Step 3.2: Upsert Chunks into Qdrant ---
+points = []
+for i, (name, text, doc_vec) in enumerate(zip(doc_names, doc_texts, doc_vectors)):
+    points.append(
+        models.PointStruct(
+            id = i,
+            vector = doc_vec, 
+            payload={
+                "source": name,
+                "text": text,
+            }
+        )
+    )
+
+client.upsert(collection_name=COLLECTION_NAME, points=points)
+print(f"Saved {len(points)} chunks in Qdrant")
+
 # --- Step 4: QUERY - EMBED USER QUESTION ---
 
 # this `question` variable is used later down in Step 7 when designing `system` and `user` prompts
@@ -144,45 +183,61 @@ query_vector = query_embed_response.embeddings[0]
 # In production, a vector database (like Qdrant, pgvector, or Azure AI Search) replaces this loop for millions of chunks.
 scored_docs = []
 
-for name, text, doc_vec in zip(doc_names, doc_texts, doc_vectors):
-    # Next line: Multiplies matching positions and sums them (the dot product).
-    # Bigger picture: High when both vectors point strongly in the same "topic" dimensions.
-    dot_product = sum(a * b for a, b in zip(query_vector, doc_vec))
+# for name, text, doc_vec in zip(doc_names, doc_texts, doc_vectors):
+#     # Next line: Multiplies matching positions and sums them (the dot product).
+#     # Bigger picture: High when both vectors point strongly in the same "topic" dimensions.
+#     dot_product = sum(a * b for a, b in zip(query_vector, doc_vec))
 
-    # Next lines: Computes each vector's length (magnitude) so long docs don't unfairly beat short ones.
-    # Bigger picture: Dividing by lengths turns raw overlap into true angle similarity (Cosine Similarity).
-    query_length = math.sqrt(sum(a * a for a in query_vector))
-    doc_length = math.sqrt(sum(b * b for b in doc_vec))
+#     # Next lines: Computes each vector's length (magnitude) so long docs don't unfairly beat short ones.
+#     # Bigger picture: Dividing by lengths turns raw overlap into true angle similarity (Cosine Similarity).
+#     query_length = math.sqrt(sum(a * a for a in query_vector))
+#     doc_length = math.sqrt(sum(b * b for b in doc_vec))
 
-    # Try this first: Calculate `dot_product / (query_length * doc_length)` (guarding against zero length).
-    score = dot_product / (query_length * doc_length) if query_length and doc_length else 0.0
+#     # Try this first: Calculate `dot_product / (query_length * doc_length)` (guarding against zero length).
+#     score = dot_product / (query_length * doc_length) if query_length and doc_length else 0.0
 
-    scored_docs.append((score, name, text))
+#     scored_docs.append((score, name, text))
     
 # print(scored_docs)
 
 # re-rank/sort highest similarity score to the top
 # re-ranking the candidates, so LLM reads the best evidence.
 # set reverse = False/True to sort them in ascending/descending order
-scored_docs.sort(key=lambda item: item[0], reverse=True)
+# scored_docs.sort(key=lambda item: item[0], reverse=True)
 
-print("\n=== 3. RETRIEVAL SCORES (HIGHEST WINS) ===")
-for score, name, _text in scored_docs:
-    print(f"  {score:.4f} -> {name}")
-    
+# print("\n=== 3. RETRIEVAL SCORES (HIGHEST WINS) ===")
+# for score, name, _text in scored_docs:
+#     print(f"  {score:.4f} -> {name}")
+
 # --- Step 6: Select top-k context ---
 # sending only relevant chunks to LLM saves tokens, speeds up latency, and reduces distracting noise
 # selects the single highest-scoring document from a sorted list of search results
-top_k = 2
+# top_k = 2
 # scored_docs[:top_k]: Uses Python list slicing to grab everything from the start of the scored_docs 
 # list up to index 1 , because top_k=1 (meaning just the very first item, at index 0). 
 # This assumes scored_docs is already sorted from highest score to lowest score, as we did above. 
-top_hits = scored_docs[:top_k]
+# top_hits = scored_docs[:top_k]
+
+top_k = 2
+# --- Step 5 and Retrieval from Qdrant ---
+search_result = client.query_points(
+    collection_name=COLLECTION_NAME,
+    query = query_vector,
+    limit = top_k,
+    with_payload=True,
+)
+
+top_hits = search_result.points
+
+print("\n=== 3. RETRIEVAL SCORES (QDRANT COSINE, HIGHEST WINS) ===")
+for hit in top_hits:
+    print(f"  {hit.score:.4f} -> {hit.payload['source']}")
+
 
 high = 0.8226
 low = 0.4865
 MIN_SCORE = (low + high)/2
-if not top_hits or top_hits[0][0] < MIN_SCORE:
+if not top_hits or top_hits[0].score < MIN_SCORE:
     print("Safe exit: I do not have that information in the clinic documents. Please call clinic staff.")
     raise SystemExit(0)
 
@@ -190,8 +245,14 @@ if not top_hits or top_hits[0][0] < MIN_SCORE:
 
 # Format the winning chunk with an explicit `` header
 # Labeling sources inside the prompt lets the LLM tell us where every fact came from 
+# the below code is when we are not using Qdrant
+# context_block = "\n\n".join(
+#     f"\n{text}" for _, _, text in top_hits
+# )
+
+# when using Qdrant
 context_block = "\n\n".join(
-    f"\n{text}" for _, _, text in top_hits
+    f"[{hit.payload['source']}]\n{hit.payload['text']}" for hit in top_hits
 )
 
 # print("context_block:", context_block)
