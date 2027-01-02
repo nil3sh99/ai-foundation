@@ -123,7 +123,7 @@ available_tools = {
 # notice how I put the wrong spelling on purpose for day
 # question = "Is the clinic open on Sundary, and what about amoxicillin?"
 
-# Stretch 2 question and testing for HITL
+# --- Stretch 2 question and testing for HITL ---
 question = "Are you open on Sundays, and Please cancel appointment APT-104."
 
 messages = [
@@ -150,7 +150,7 @@ print(f"=== USER QUESTION ===\n{question}\n")
 
 # --- STEP 5: Run the 5-step agent loop ---
 
-# Stretch 3: Telemetry -> Start tracking the time of request when it gets into loop for tool calls
+# --- Stretch 3: Telemetry -> Start tracking the time of request when it gets into loop for tool calls
 loop_start = time.perf_counter()
 
 # --- Stretch 4: Multi-agent coordinator-dispatcher(Pure python) --- 
@@ -184,7 +184,13 @@ route = RouteDecision.model_validate_json(route_resp.message.content)
 
 selected_team = json.loads(route.model_dump_json())
 
+# pre-selecting the tools based on the pre-LLM call which is using a smaller model
+# this helps in reducing the processing for the main LLM and gives the main LLM a shortlisted list of tools
+
 if selected_team["team"] == "scheduling":
+    
+    # if you remove `cancel_appointment` from the list below, it will cut-off the tool existence from the main LLM
+    # this pre-LLM tool judge is really critical and should not miss any tools from your code
     tools_list = [get_clinic_hours, cancel_appointment]
 else:
     tools_list = [check_refill_status]
