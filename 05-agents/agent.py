@@ -5,23 +5,37 @@ from ollama import chat
 # importing time to measure the latency
 import time, os
 
+import questionary
+
 # Bigger picture: Smaller models handle simple chat/extraction; larger models shine at picking the right tool + arguments.
 # MODEL_NAME = "llama3.1:latest"
 
 # Making the model name swappable from terminal
 MODEL_NAME = os.getenv("MODEL_NAME", "llama3.1:latest")
-model_options = ["llama3.1:latest", "llama3.2:3b"]
-for i, option in enumerate(model_options, start=1):
-    print(f"{i}.{option}")
 
-while True:
-    choice = input(f"Please enter the number of your choice for model:").strip().lower()
+model_options = ["llama3.1:latest", "llama3.2:3b"]
+
+# --- Use the following code when you have to ask for a choice number ---
+
+
+# for i, option in enumerate(model_options, start=1):
+#     print(f"{i}.{option}")
+
+# while True:
+#     choice = input(f"Please enter the number of your choice for model:").strip().lower()
     
-    if choice.isdigit() and 1 <= int(choice) <= len(model_options):
-        MODEL_NAME = model_options[int(choice)-1]
-        break
+#     if choice.isdigit() and 1 <= int(choice) <= len(model_options):
+#         MODEL_NAME = model_options[int(choice)-1]
+#         break
     
-    print("Invalid selection. Please try again")
+#     print("Invalid selection. Please try again")
+
+# --- Using Questionary to select from a list ---
+
+MODEL_NAME = questionary.select(
+    "Select a model:",
+    choices=model_options
+).ask()
 
 print(f"Your selected model is:{MODEL_NAME}")
 
