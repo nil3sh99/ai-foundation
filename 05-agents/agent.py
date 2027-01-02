@@ -2,8 +2,32 @@ import json
 
 from ollama import chat
 
+# importing time to measure the latency
+import time, os
+
 # Bigger picture: Smaller models handle simple chat/extraction; larger models shine at picking the right tool + arguments.
-MODEL_NAME = "llama3.1:latest"
+# MODEL_NAME = "llama3.1:latest"
+
+# Making the model name swappable from terminal
+MODEL_NAME = os.getenv("MODEL_NAME", "llama3.1:latest")
+model_options = ["llama3.1:latest", "llama3.2:3b"]
+for i, option in enumerate(model_options, start=1):
+    print(f"{i}.{option}")
+
+while True:
+    choice = input(f"Please enter the number of your choice for model:").strip().lower()
+    
+    if choice.isdigit() and 1 <= int(choice) <= len(model_options):
+        MODEL_NAME = model_options[int(choice)-1]
+        break
+    
+    print("Invalid selection. Please try again")
+
+print(f"Your selected model is:{MODEL_NAME}")
+
+# defining variables to measure the latency and tokens
+total_prompt_tokens = 0
+total_completion_tokens = 0
 
 
 # --- STEP 2: Define the "tool" functions ---
@@ -107,6 +131,9 @@ print(f"=== USER QUESTION ===\n{question}\n")
 
 # --- STEP 5: Run the 5-step agent loop ---
 
+# start tracking the time of request when it gets into loop for tool calls
+loop_start = time.perf_counter()
+
 for step in range(1, max_steps + 1):
     print(f"--- Agent Loop Step {step} ---")
     
@@ -116,6 +143,8 @@ for step in range(1, max_steps + 1):
         tools=tools_list,
         options={"temperature": 0, "num_predict": 200},
     )
+    total_prompt_tokens += response.prompt_eval_count or 0
+    total_completion_tokens += response.eval_count or 0
 
     messages.append(response.message)
 
@@ -160,5 +189,9 @@ for step in range(1, max_steps + 1):
             "tool_name": tool_name,
             "content": str(result),
         })
+        
+latency_ms = round((time.perf_counter()-loop_start)*1000, 1)
+print(f"\n [telemetry] model={MODEL_NAME} prompt_tokens={total_prompt_tokens} completion_tokens={total_completion_tokens} latency={latency_ms}")
+
 if not finished:
     print("\n Stopped: reached max_steps without a final answer.")
