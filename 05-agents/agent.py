@@ -1,0 +1,128 @@
+import json
+
+from ollama import chat
+
+# Bigger picture: Smaller models handle simple chat/extraction; larger models shine at picking the right tool + arguments.
+MODEL_NAME = "llama3.1:latest"
+
+
+# --- STEP 2: Define the "tool" functions ---
+
+# Next function: Fake database lookup returning opening hours for a given day of the week.
+# Bigger picture: Your docstring + type hints are literally the prompt telling the LLM WHEN and HOW to call this tool!
+def get_clinic_hours(day: str) -> str:
+    """Get Maple Clinic opening hours for a specific day of the week.
+
+    Args:
+        day: Day name such as Monday, Saturday, or Sunday.
+
+    Returns:
+        Opening hours text for that day.
+    """
+    schedule = {
+        "monday": "8:00 AM to 5:00 PM",
+        "tuesday": "8:00 AM to 5:00 PM",
+        "wednesday": "8:00 AM to 5:00 PM",
+        "thursday": "8:00 AM to 5:00 PM",
+        "friday": "8:00 AM to 5:00 PM",
+        "saturday": "9:00 AM to 1:00 PM",
+        "sunday": "Closed",
+    }
+    # .get() is dictionary's method and get's the value for the given key, which will be passed as "day" in the function call
+    return schedule.get(day.strip().lower(), f"No hours found for {day}.")
+
+def check_refill_status(medication: str) -> str:
+    """Check whether a patient's prescription refill is ready for pickup.
+
+    Args:
+        medication (str): Name of the medication only, e.g. ibuprofin.
+
+    Returns:
+        str: Current refill status for that medication
+    """
+    statuses = {
+        "ibuprofin": "Medicine is ready for the pickup at front desk",
+        "amoxicillin": "Pending doctor's approval (allow 48 hours)",
+    }
+    
+    return statuses.get(medication.strip().lower(), f"No refill record found for '{medication}'.")
+
+# --- STEP 3: Build an allowlist map + tools list ---
+# Next line: List passed to Ollama so it auto-generates tool JSON schemas from our two functions.
+# Bigger picture: Equivalent to Step 1 of the diagram (Tool Definitions sent to Model).
+tools_list = [get_clinic_hours, check_refill_status]
+
+# (e.g., "get_clinic_hours": get_clinic_hours). Why? When the LLM replies with "get_clinic_hours", we look it up safely—NEVER use eval()!
+available_tools = {
+    "get_clinic_hours": get_clinic_hours,
+    "check_refill_status": check_refill_status,
+}
+
+# --- STEP 4: Setup the question, conversation and loop safety cap ---
+
+# Ask a 2-part question to see if model pick both tools in one-run
+question = "Are you open on Saturday, and is my ibuprofin refill ready?"
+
+messages = [
+    {
+        "role": "system",
+        "content": (
+            "You are a helpful clinic assistant."
+            "Use the provided tools to look up clinic hours and refill statuses instead of guessing."
+            "Once you have tool results, give a brief, clear answer."
+        ),
+    },
+    {
+        "role": "user",
+        "content": question
+    },
+]
+
+# Hard limit on number of times the LLM can loop asking for tools -- this is important so a bad loop doesn't drain out costs
+max_steps = 4
+finished = False
+
+print(f"=== USER QUESTION ===\n{question}\n")
+
+# --- STEP 5: Run the 5-step agent loop ---
+
+for step in range(1, max_steps + 1):
+    print(f"--- Agent Loop Step {step} ---")
+    
+    response = chat(
+        model=MODEL_NAME,
+        messages=messages,
+        tools=tools_list,
+        options={"temperature": 0, "num_predict": 200},
+    )
+
+    messages.append(response.message)
+
+    if not response.message.tool_calls:
+        print("\n=== FINAL ANSWER ===")
+        print(response.message.content.strip())
+        finished = True
+        break
+
+    for tc in response.message.tool_calls:
+        tool_name = tc.function.name
+        tool_args = tc.function.arguments
+        print(f" Model requested: {tool_name}({json.dumps(tool_args)})")
+        
+        func = available_tools.get(tool_name)
+        if func is None:
+            result = f"Error: tool `{tool_name}` is not allowed."
+        else:
+            try:
+                result = func(**tool_args)
+            except TypeError as err:
+                result = f"Error calling `{tool_name}` with those arguments: {err}"
+        print(f"Python ran tool -> {result}")
+        
+        messages.append({
+            "role": "tool",
+            "tool_name": tool_name,
+            "content": str(result),
+        })
+if not finished:
+    print("\n Stopped: reached max_steps without a final answer.")
